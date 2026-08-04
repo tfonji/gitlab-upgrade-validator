@@ -1,0 +1,61 @@
+gitlab:
+  url: https://gitlab-preprod.example.com
+  token_env: GITLAB_API_TOKEN   # name of the env var holding the PAT — never put the token here
+  insecure_tls: false
+  registry_url: https://registry.example.com   # optional — enables container registry endpoint check
+
+test_project_id: "123"
+timeout_seconds: 30
+retry_count: 2
+
+categories:
+  health: true
+  auth: true
+  repository: true
+  cicd: true
+  container_registry: true
+  package_registry: true
+  merge_requests: true
+  issues: true
+  wiki: true
+  security: true
+  backup: true
+  integrations: true
+  external_connectivity: true
+
+external_endpoints:
+  - name: aqua
+    url: https://aqua.internal.example.com/api/v2/status
+    auth:
+      type: bearer
+      token_env: AQUA_API_TOKEN
+    expected_status: 200
+    critical: true
+
+  - name: nexus
+    url: https://nexus.internal.example.com/service/rest/v1/status
+    auth:
+      type: none
+    expected_status: 200
+    critical: false
+
+  - name: sonarqube
+    url: https://sonar.internal.example.com/api/system/status
+    auth:
+      type: header
+      header_name: X-Sonar-Token
+      token_env: SONAR_TOKEN
+    expected_status: 200
+    critical: false
+
+  - name: aap
+    url: https://aap.internal.example.com/api/v2/ping/
+    auth:
+      type: basic
+      username_env: AAP_USER
+      password_env: AAP_PASSWORD
+    expected_status: 200
+    critical: false
+
+notifications:
+  slack_webhook_env: SLACK_WEBHOOK_URL
