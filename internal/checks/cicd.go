@@ -2,7 +2,6 @@ package checks
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"gitlab-upgrade-validator/internal/config"
@@ -49,27 +48,24 @@ func (LatestPipelineCheck) Run(ctx context.Context, client *gitlabclient.Client,
 	}
 	res := Result{Name: "latest pipeline & jobs", Category: CategoryCICD}
 
-	items, err := client.GetAllPages(ctx, "projects/"+cfg.TestProjectID+"/pipelines")
-	if err != nil {
+	// Only the single most recent pipeline is needed here — request just
+	// one page of one item (GitLab returns pipelines newest-first by
+	// default) instead of walking the entire pipeline history.
+	var page []struct {
+		ID     int    `json:"id"`
+		Status string `json:"status"`
+	}
+	if err := client.Get(ctx, "projects/"+cfg.TestProjectID+"/pipelines?per_page=1&page=1", &page); err != nil {
 		res.Status = StatusFail
 		res.Err = err.Error()
 		return res
 	}
-	if len(items) == 0 {
+	if len(page) == 0 {
 		res.Status = StatusPass
 		res.Details = "no pipelines found in test project"
 		return res
 	}
-
-	var latest struct {
-		ID     int    `json:"id"`
-		Status string `json:"status"`
-	}
-	if err := json.Unmarshal(items[0], &latest); err != nil {
-		res.Status = StatusFail
-		res.Err = err.Error()
-		return res
-	}
+	latest := page[0]
 
 	jobCount, err := client.CountAll(ctx, fmt.Sprintf("projects/%s/pipelines/%d/jobs", cfg.TestProjectID, latest.ID))
 	if err != nil {

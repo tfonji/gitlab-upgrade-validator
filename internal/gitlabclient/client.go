@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -87,48 +88,79 @@ func (c *Client) Get(ctx context.Context, endpoint string, out interface{}) erro
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
-// GetAllPages follows GitLab's X-Next-Page pagination header until
-// exhausted, appending each page's raw JSON array elements. This is the
-// direct fix for the old script's "project count" bug, which only ever
-// reflected page 1 (default 20 items).
+// GetAllPages fetches page 1 to learn the total page count (from
+// X-Total-Pages), then fetches remaining pages concurrently rather than
+// one-at-a-time — used as CountAll's fallback and by checks that need
+// actual item data, not just a count.
 func (c *Client) GetAllPages(ctx context.Context, endpoint string) ([]json.RawMessage, error) {
-	var all []json.RawMessage
 	sep := "?"
 	if contains(endpoint, "?") {
 		sep = "&"
 	}
-	page := 1
 
-	for {
+	fetchPage := func(page int) ([]json.RawMessage, *http.Response, error) {
 		pagedURL := fmt.Sprintf("%s/api/v4/%s%sper_page=100&page=%d", c.BaseURL, endpoint, sep, page)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, pagedURL, nil)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		req.Header.Set("PRIVATE-TOKEN", c.Token)
-
 		resp, err := c.doWithRetry(req)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-
-		var pageItems []json.RawMessage
-		if err := json.NewDecoder(resp.Body).Decode(&pageItems); err != nil {
+		var items []json.RawMessage
+		if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
 			resp.Body.Close()
-			return nil, err
+			return nil, nil, err
 		}
-		all = append(all, pageItems...)
+		return items, resp, nil
+	}
 
-		nextPage := resp.Header.Get("X-Next-Page")
-		resp.Body.Close()
-		if nextPage == "" {
-			break
-		}
-		next, err := strconv.Atoi(nextPage)
-		if err != nil || next == 0 {
-			break
-		}
-		page = next
+	firstItems, firstResp, err := fetchPage(1)
+	if err != nil {
+		return nil, err
+	}
+	totalPagesStr := firstResp.Header.Get("X-Total-Pages")
+	firstResp.Body.Close()
+
+	totalPages, err := strconv.Atoi(totalPagesStr)
+	if err != nil || totalPages <= 1 {
+		return firstItems, nil // single page, or header absent — nothing more to fetch
+	}
+
+	// Fetch remaining pages concurrently, bounded, preserving page order.
+	const maxConcurrentPages = 10
+	results := make([][]json.RawMessage, totalPages+1) // 1-indexed
+	results[1] = firstItems
+	errs := make(chan error, totalPages)
+	sem := make(chan struct{}, maxConcurrentPages)
+	var wg sync.WaitGroup
+
+	for page := 2; page <= totalPages; page++ {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(page int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			items, resp, err := fetchPage(page)
+			if err != nil {
+				errs <- err
+				return
+			}
+			resp.Body.Close()
+			results[page] = items
+		}(page)
+	}
+	wg.Wait()
+	close(errs)
+	if err := <-errs; err != nil {
+		return nil, err
+	}
+
+	var all []json.RawMessage
+	for p := 1; p <= totalPages; p++ {
+		all = append(all, results[p]...)
 	}
 	return all, nil
 }
@@ -190,9 +222,46 @@ func (c *Client) GetVersion(ctx context.Context) (string, error) {
 	return v.Version, nil
 }
 
-// CountAll returns the number of items an endpoint returns across all
-// pages — the direct fix for the old script's page-1-only counts.
+// CountAll returns the number of items an endpoint returns. It first tries
+// the cheap path — GitLab returns the total count in the X-Total header on
+// a single per_page=1 request — and only falls back to walking every page
+// if that header is absent (some large/keyset-paginated endpoints omit it).
+// This is what actually fixes the slow "project listing" style checks:
+// previously a 6800-project instance meant ~69 sequential HTTP calls just
+// to get a count; now it's 1.
 func (c *Client) CountAll(ctx context.Context, endpoint string) (int, error) {
+	sep := "?"
+	if contains(endpoint, "?") {
+		sep = "&"
+	}
+	url := fmt.Sprintf("%s/api/v4/%s%sper_page=1&page=1", c.BaseURL, endpoint, sep)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("PRIVATE-TOKEN", c.Token)
+
+	resp, err := c.doWithRetry(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(resp.Body)
+		return 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+	}
+
+	if total := resp.Header.Get("X-Total"); total != "" {
+		n, err := strconv.Atoi(total)
+		if err == nil {
+			io.Copy(io.Discard, resp.Body) // drain, we don't need the 1 item
+			return n, nil
+		}
+	}
+
+	// Fallback: header wasn't present, walk pages (now done concurrently).
 	items, err := c.GetAllPages(ctx, endpoint)
 	if err != nil {
 		return 0, err

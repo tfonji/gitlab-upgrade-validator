@@ -41,9 +41,10 @@ var CLI struct {
 	} `cmd:"" help:"Run smoke-test checks against a live instance."`
 
 	Snapshot struct {
-		Config string `help:"Path to config YAML" required:""`
-		Label  string `help:"Label for this snapshot, e.g. preprod-pre-upgrade" required:""`
-		Out    string `help:"Output snapshot file path" required:""`
+		Config      string `help:"Path to config YAML" required:""`
+		Label       string `help:"Label for this snapshot, e.g. preprod-pre-upgrade" required:""`
+		Out         string `help:"Output snapshot file path" required:""`
+		Concurrency int    `help:"Max concurrent checks" default:"8"`
 	} `cmd:"" help:"Capture a state snapshot for later comparison."`
 
 	Compare struct {
@@ -143,7 +144,7 @@ func runSnapshot() int {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	results := worker.RunAll(ctx, buildAllChecks(cfg), client, cfg, 8)
+	results := worker.RunAll(ctx, buildAllChecks(cfg), client, cfg, CLI.Snapshot.Concurrency)
 	version, _ := client.GetVersion(ctx)
 	snap := &snapshot.Snapshot{
 		CapturedAt:    time.Now(),
