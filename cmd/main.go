@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"time"
@@ -11,7 +10,6 @@ import (
 
 	"gitlab-upgrade-validator/internal/checks"
 	"gitlab-upgrade-validator/internal/config"
-	"gitlab-upgrade-validator/internal/diff"
 	"gitlab-upgrade-validator/internal/gitlabclient"
 	"gitlab-upgrade-validator/internal/report"
 	"gitlab-upgrade-validator/internal/snapshot"
@@ -38,21 +36,7 @@ var CLI struct {
 		JUnit          bool   `help:"Also write junit.xml (for GitLab CI Test Reports)"`
 		HTML           bool   `help:"Also write report.html"`
 		FailOnDegraded bool   `help:"Exit non-zero even on non-critical failures"`
-	} `cmd:"" help:"Run smoke-test checks against a live instance."`
-
-	Snapshot struct {
-		Config      string `help:"Path to config YAML" required:""`
-		Label       string `help:"Label for this snapshot, e.g. preprod-pre-upgrade" required:""`
-		Out         string `help:"Output snapshot file path" required:""`
-		Concurrency int    `help:"Max concurrent checks" default:"8"`
-	} `cmd:"" help:"Capture a state snapshot for later comparison."`
-
-	Compare struct {
-		Before string `help:"Path to 'before' snapshot JSON" required:""`
-		After  string `help:"Path to 'after' snapshot JSON" required:""`
-		Out    string `help:"Output delta JSON path" default:""`
-		HTML   string `help:"Output delta HTML report path" default:""`
-	} `cmd:"" help:"Diff two snapshots and report regressions."`
+	} `cmd:"" help:"Run validation checks against a single GitLab instance."`
 }
 
 func main() {
@@ -61,10 +45,6 @@ func main() {
 	switch ctx.Command() {
 	case "validate":
 		code = runValidate()
-	case "snapshot":
-		code = runSnapshot()
-	case "compare":
-		code = runCompare()
 	default:
 		fmt.Fprintln(os.Stderr, "unknown command")
 		code = exitError
@@ -133,70 +113,4 @@ func runValidate() int {
 	default:
 		return exitError
 	}
-}
-
-func runSnapshot() int {
-	cfg, client, err := loadClient(CLI.Snapshot.Config)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		return exitError
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-
-	results := worker.RunAll(ctx, buildAllChecks(cfg), client, cfg, CLI.Snapshot.Concurrency)
-	version, _ := client.GetVersion(ctx)
-	snap := &snapshot.Snapshot{
-		CapturedAt:    time.Now(),
-		Label:         CLI.Snapshot.Label,
-		GitLabURL:     cfg.GitLab.URL,
-		GitLabVersion: version,
-		Results:       results,
-	}
-	if err := snapshot.Save(snap, CLI.Snapshot.Out); err != nil {
-		fmt.Fprintln(os.Stderr, "error saving snapshot:", err)
-		return exitError
-	}
-	fmt.Printf("Snapshot saved: %s (%s)\n", CLI.Snapshot.Out, snap.OverallStatus())
-	return exitHealthy
-}
-
-func runCompare() int {
-	before, err := snapshot.Load(CLI.Compare.Before)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "error loading before snapshot:", err)
-		return exitError
-	}
-	after, err := snapshot.Load(CLI.Compare.After)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "error loading after snapshot:", err)
-		return exitError
-	}
-
-	delta := diff.Compare(before, after)
-	fmt.Printf("Comparing %s -> %s\n", delta.LabelBefore, delta.LabelAfter)
-	for _, c := range delta.Changes {
-		if c.ChangeType == diff.Unchanged {
-			continue
-		}
-		fmt.Printf("[%s] %s (%s -> %s) %s\n", c.ChangeType, c.Name, c.Before, c.After, c.Details)
-	}
-	fmt.Printf("Regressions: %d\n", delta.Regressions)
-
-	if CLI.Compare.Out != "" {
-		data, _ := jsonMarshal(delta)
-		os.WriteFile(CLI.Compare.Out, data, 0644)
-	}
-	if CLI.Compare.HTML != "" {
-		_ = report.WriteDeltaHTML(delta, CLI.Compare.HTML)
-	}
-
-	if delta.Regressions > 0 {
-		return exitUnhealthy
-	}
-	return exitHealthy
-}
-
-func jsonMarshal(v interface{}) ([]byte, error) {
-	return json.MarshalIndent(v, "", "  ")
 }
