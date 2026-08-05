@@ -1,0 +1,45 @@
+# GitLab Upgrade Validator pipeline.
+#
+# Assumes the `validator` binary already exists in the repo — build it
+# locally first with `make build-linux` and commit it, or drop it in via
+# whatever release process you use. This pipeline does not compile
+# anything; it just runs the binary. No Go toolchain needed here.
+#
+# Required CI/CD variable (Settings > CI/CD > Variables):
+#   GITLAB_API_TOKEN — masked + protected.
+#   IMPORTANT: if the token value contains a literal "$", you must
+#   uncheck "Expand variable reference" when creating the variable.
+#   Otherwise GitLab tries to interpret the "$" as a reference to another
+#   variable, and/or refuses to let you mask it.
+
+stages:
+  - validate
+
+validate-gitlab:
+  stage: validate
+  image: alpine:3.20    # no Go here — just the committed binary
+  before_script:
+    # Only runtime dependency the binary has: a CA trust store for the
+    # HTTPS calls (GitLab API, external endpoint checks, SSL cert check).
+    - apk add --no-cache ca-certificates
+    - chmod +x validator
+  script:
+    - ./validator validate
+      --config config.yaml
+      --label "$CI_PIPELINE_ID"
+      --out-dir results
+      --json --junit --html
+      --fail-on-degraded
+  artifacts:
+    when: always          # keep the report even if the job fails the pipeline
+    reports:
+      junit: results/junit.xml   # renders in GitLab's native Test Reports UI
+    paths:
+      - results/
+    expose_as: "GitLab Upgrade Validation Report"   # adds a direct link on the MR/pipeline page
+    expire_in: 30 days
+  rules:
+    # Adjust to taste — e.g. run only on a schedule, or only when
+    # triggered manually right after an upgrade window.
+    - if: '$CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "push"'
+    - when: manual

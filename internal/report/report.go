@@ -111,6 +111,7 @@ header .meta { font-size: 12px; color: #aaa; }
 .badge.diff { background: #fdecea; color: #c0392b; }
 .badge.match { background: #e8f8f0; color: #1e8449; }
 .badge.warn { background: #fff3cd; color: #856404; }
+.badge.info { background: #e3f2fd; color: #1565c0; }
 .group-card { background: white; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.08); margin-bottom: 16px; overflow: hidden; }
 .group-header { padding: 14px 20px; cursor: pointer; display: flex; align-items: center; justify-content: space-between; user-select: none; }
 .group-header:hover { background: #fafafa; }
@@ -190,9 +191,9 @@ const snapshotHTMLTmpl = `<!DOCTYPE html>
     </div>
     <div class="stats-card">
       <h3>GitLab Instance</h3>
-      <div style="font-size:13px;line-height:1.8">
-        <div><strong>Version:</strong> {{.GitLabVersion}}</div>
-        <div><strong>Status:</strong> {{.Status}}</div>
+      <div style="font-size:13px;line-height:2.2">
+        <div><strong>Version:</strong> <span class="badge info">{{.GitLabVersion}}</span></div>
+        <div><strong>Status:</strong> <span class="badge {{if eq .Status "DEGRADED"}}diff{{else}}match{{end}}">{{.Status}}</span></div>
       </div>
     </div>
   </div>
